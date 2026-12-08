@@ -1,6 +1,8 @@
 package com.ss2ux.subclean
 
+import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -748,16 +750,23 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
      * 지금 연 자막을 외부 텍스트 편집기(자막 메모장 등)로 연다.
      * 읽기+쓰기 URI 권한을 넘겨 편집·저장이 되게 한다.
      *
+     * 권한 전달 주의:
+     *  - Application + FLAG_ACTIVITY_NEW_TASK 로 열면 보안폴더 등에서
+     *    content URI 권한이 상대 앱에 안 넘어가
+     *    "UID … does not have permission" 이 날 수 있다.
+     *  - 화면(Activity) Context 로 열고 NEW_TASK / PREFIX 플래그는 쓰지 않는다.
+     *
      * [forcePick] = false (기본)
      *  - 예전에 고른 앱(또는 시스템 “항상”)이 있으면 그걸로 바로 연다.
      *  - 없으면 시스템 선택 창이 뜨고, 거기서 “항상”을 고르면 다음부터 자동이다.
-     *    (Intent.createChooser 를 쓰지 않음 — 쓰면 매번 선택만 뜨고 “항상”이 없음)
      * [forcePick] = true
      *  - 저장된 기본 앱을 지우고 다시 고르게 한다 (버튼 길게 누르기).
      *
      * 편집 앱을 연 뒤 이 앱으로 돌아오면 [onCleanScreenResume] 에서 자막을 1회 다시 읽는다.
+     *
+     * @param startContext 가능하면 화면 Context(Activity). null 이면 Application(권한 전달이 약함).
      */
-    fun openSubtitleInEditor(forcePick: Boolean = false) {
+    fun openSubtitleInEditor(forcePick: Boolean = false, startContext: Context? = null) {
         val uri = fileUri
         if (uri == null) {
             message = "먼저 자막 파일을 열어 주세요"
@@ -775,21 +784,40 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             "txt" -> "text/plain"
             else -> "text/plain"
         }
+        // Activity 에서 열면 NEW_TASK 불필요. URI 권한 전달이 안정적이다.
+        val ctx = startContext ?: app
+        val fromActivity = ctx is Activity
+        val grantFlags =
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         try {
             fun build(action: String, type: String): Intent {
                 return Intent(action).apply {
                     setDataAndType(uri, type)
                     addCategory(Intent.CATEGORY_DEFAULT)
-                    addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
-                            Intent.FLAG_ACTIVITY_NEW_TASK
-                    )
+                    addFlags(grantFlags)
+                    // PREFIX 는 폴더(tree) 하위 문서에서 상대 앱 권한 오류를 자주 만든다 → 사용 안 함
+                    if (!fromActivity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     clipData = android.content.ClipData.newUri(app.contentResolver, "subtitle", uri)
                 }
             }
+            fun launch(intent: Intent, targetPkg: String? = null): Boolean {
+                if (intent.resolveActivity(app.packageManager) == null) return false
+                val pkg = targetPkg
+                    ?: intent.component?.packageName
+                    ?: intent.`package`
+                if (pkg != null) {
+                    try {
+                        app.grantUriPermission(pkg, uri, grantFlags)
+                    } catch (_: Exception) {
+                    }
+                }
+                reloadOnceOnResume = true
+                ctx.startActivity(intent)
+                return true
+            }
+
             val pm = app.packageManager
+            // */* 는 보안폴더에서 밖 앱을 끌어오기 쉬워 마지막에만 둔다
             val mimeCandidates = listOf(mime, "text/plain", "text/*", "*/*")
             val actions = listOf(Intent.ACTION_EDIT, Intent.ACTION_VIEW)
 
@@ -805,14 +833,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         } else {
                             intent.`package` = savedPkg
                         }
-                        if (intent.resolveActivity(pm) != null) {
-                            reloadOnceOnResume = true
-                            app.startActivity(intent)
-                            return
-                        }
+                        if (launch(intent, savedPkg)) return
                     }
                 }
-                // 기억한 앱이 지워졌거나 더 이상 못 열면 기억 삭제
                 settingsStore.lastEditorPackage = null
                 settingsStore.lastEditorActivity = null
             }
@@ -830,9 +853,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         settingsStore.lastEditorPackage = info.packageName
                         settingsStore.lastEditorActivity = info.name
                         intent.component = android.content.ComponentName(info.packageName, info.name)
-                        reloadOnceOnResume = true
-                        app.startActivity(intent)
-                        return
+                        if (launch(intent, info.packageName)) return
                     }
                 }
             }
@@ -841,11 +862,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             for (t in mimeCandidates) {
                 for (action in actions) {
                     val intent = build(action, t)
-                    if (intent.resolveActivity(pm) != null) {
-                        reloadOnceOnResume = true
-                        app.startActivity(intent)
-                        return
-                    }
+                    if (launch(intent)) return
                 }
             }
             message = "이 파일을 열 수 있는 앱이 없어요"

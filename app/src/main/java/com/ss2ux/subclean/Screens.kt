@@ -166,6 +166,8 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CleanScreen(vm: AppViewModel) {
+    // Activity Context — 외부 편집기로 content URI 권한을 넘길 때 Application+NEW_TASK 보다 안전
+    val context = LocalContext.current
     // 최근 연 파일 위치를 파일 선택기 시작점으로 사용
     val openLauncher = rememberLauncherForActivityResult(
         OpenDocumentRw { vm.lastOpenUri }
@@ -262,14 +264,16 @@ private fun CleanScreen(vm: AppViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { vm.openSubtitleInEditor(forcePick = false) },
+                        onClick = { vm.openSubtitleInEditor(forcePick = false, startContext = context) },
                         enabled = !vm.busy && vm.fileUri != null,
                         modifier = Modifier
                             .weight(1f)
                             .pointerInput(Unit) {
                                 // 길게 누르면 기억한 편집 앱을 지우고 다시 고름
                                 detectTapGestures(
-                                    onLongPress = { vm.openSubtitleInEditor(forcePick = true) }
+                                    onLongPress = {
+                                        vm.openSubtitleInEditor(forcePick = true, startContext = context)
+                                    }
                                 )
                             }
                     ) { Text("자막 파일 열기") }
