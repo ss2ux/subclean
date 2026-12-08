@@ -3,6 +3,7 @@ package com.ss2ux.subclean
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -17,6 +18,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.charset.Charset
+
+/** Compose LocalContext 는 Activity 가 아니라 ContextThemeWrapper 인 경우가 많다 */
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
 
 /** 미리보기 한 줄: 다듬기 대상 줄의 전/후 */
 class PreviewRow(
@@ -750,21 +761,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
      * 지금 연 자막을 외부 텍스트 편집기(자막 메모장 등)로 연다.
      * 읽기+쓰기 URI 권한을 넘겨 편집·저장이 되게 한다.
      *
-     * 권한 전달 주의:
-     *  - Application + FLAG_ACTIVITY_NEW_TASK 로 열면 보안폴더 등에서
-     *    content URI 권한이 상대 앱에 안 넘어가
-     *    "UID … does not have permission" 이 날 수 있다.
-     *  - 화면(Activity) Context 로 열고 NEW_TASK / PREFIX 플래그는 쓰지 않는다.
+     * 보안폴더에서 파일 앱 → 다른 앱으로 열기는 되는데 여기만 실패하는 경우:
+     *  - Compose LocalContext 가 Activity 가 아닌 래퍼라 NEW_TASK 가 붙었거나
+     *  - PREFIX 권한 / Application 으로 실행해 content URI 권한이 상대 앱에 안 넘어감.
+     * 파일 앱과 같이 **Activity 로 VIEW/EDIT + GRANT_READ/WRITE 만** 넘긴다.
      *
-     * [forcePick] = false (기본)
-     *  - 예전에 고른 앱(또는 시스템 “항상”)이 있으면 그걸로 바로 연다.
-     *  - 없으면 시스템 선택 창이 뜨고, 거기서 “항상”을 고르면 다음부터 자동이다.
-     * [forcePick] = true
-     *  - 저장된 기본 앱을 지우고 다시 고르게 한다 (버튼 길게 누르기).
-     *
-     * 편집 앱을 연 뒤 이 앱으로 돌아오면 [onCleanScreenResume] 에서 자막을 1회 다시 읽는다.
-     *
-     * @param startContext 가능하면 화면 Context(Activity). null 이면 Application(권한 전달이 약함).
+     * [forcePick] = true 이면 기억한 편집 앱을 지우고 다시 고른다 (버튼 길게 누르기).
+     * @param startContext 화면 Context (LocalContext.current). Activity 로 풀어서 사용한다.
      */
     fun openSubtitleInEditor(forcePick: Boolean = false, startContext: Context? = null) {
         val uri = fileUri
@@ -784,19 +787,25 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             "txt" -> "text/plain"
             else -> "text/plain"
         }
-        // Activity 에서 열면 NEW_TASK 불필요. URI 권한 전달이 안정적이다.
-        val ctx = startContext ?: app
-        val fromActivity = ctx is Activity
+        // ContextThemeWrapper 등에서 실제 Activity 를 찾는다. 못 찾으면 권한 전달이 불안정.
+        val activity = startContext?.findActivity()
+        val ctx: Context = activity ?: startContext ?: app
+        val fromActivity = activity != null
         val grantFlags =
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        // 파일 앱과 맞춤: 구체 MIME + text/plain. */* 는 보안폴더 밖 앱을 부름
+        val mimeCandidates = listOf(mime, "text/plain").distinct()
+        val actions = listOf(Intent.ACTION_VIEW, Intent.ACTION_EDIT) // 파일 앱은 VIEW 우선
+        val notepadPkg = "com.ss2ux.notepad"
+
         try {
             fun build(action: String, type: String): Intent {
                 return Intent(action).apply {
                     setDataAndType(uri, type)
                     addCategory(Intent.CATEGORY_DEFAULT)
                     addFlags(grantFlags)
-                    // PREFIX 는 폴더(tree) 하위 문서에서 상대 앱 권한 오류를 자주 만든다 → 사용 안 함
                     if (!fromActivity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    // 권한 전달용 (Android 7+)
                     clipData = android.content.ClipData.newUri(app.contentResolver, "subtitle", uri)
                 }
             }
@@ -807,21 +816,38 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     ?: intent.`package`
                 if (pkg != null) {
                     try {
+                        // tree 하위 문서면 실패할 수 있음 — 그래도 Intent 플래그로 넘어가는 경우가 있음
                         app.grantUriPermission(pkg, uri, grantFlags)
                     } catch (_: Exception) {
                     }
                 }
                 reloadOnceOnResume = true
-                ctx.startActivity(intent)
-                return true
+                try {
+                    ctx.startActivity(intent)
+                    return true
+                } catch (e: Exception) {
+                    reloadOnceOnResume = false
+                    return false
+                }
             }
 
             val pm = app.packageManager
-            // */* 는 보안폴더에서 밖 앱을 끌어오기 쉬워 마지막에만 둔다
-            val mimeCandidates = listOf(mime, "text/plain", "text/*", "*/*")
-            val actions = listOf(Intent.ACTION_EDIT, Intent.ACTION_VIEW)
 
-            // 1) 우리가 기억해 둔 앱이 있으면 그걸로 바로 연다
+            // 0) 자막 메모장 직접 (파일 앱에서 되는 경로와 동일하게 패키지 지정)
+            if (!forcePick) {
+                for (t in mimeCandidates) {
+                    for (action in actions) {
+                        val intent = build(action, t).apply { `package` = notepadPkg }
+                        if (launch(intent, notepadPkg)) {
+                            settingsStore.lastEditorPackage = notepadPkg
+                            settingsStore.lastEditorActivity = null
+                            return
+                        }
+                    }
+                }
+            }
+
+            // 1) 기억한 앱
             val savedPkg = settingsStore.lastEditorPackage
             val savedAct = settingsStore.lastEditorActivity
             if (!forcePick && savedPkg != null) {
@@ -840,32 +866,28 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 settingsStore.lastEditorActivity = null
             }
 
-            // 2) 시스템이 “항상”으로 지정한 기본 앱이 있으면 그걸 쓰고 기억한다
+            // 2) 시스템 선택 — 파일 앱처럼 chooser 사용 (권한 전달에 유리한 기종 있음)
+            var base: Intent? = null
             for (t in mimeCandidates) {
                 for (action in actions) {
                     val intent = build(action, t)
-                    val defaults = pm.queryIntentActivities(
-                        intent,
-                        android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
-                    )
-                    if (defaults.size == 1) {
-                        val info = defaults[0].activityInfo
-                        settingsStore.lastEditorPackage = info.packageName
-                        settingsStore.lastEditorActivity = info.name
-                        intent.component = android.content.ComponentName(info.packageName, info.name)
-                        if (launch(intent, info.packageName)) return
+                    if (intent.resolveActivity(pm) != null) {
+                        base = intent
+                        break
                     }
                 }
+                if (base != null) break
             }
-
-            // 3) 여러 앱이면 createChooser 없이 그냥 연다 → 시스템 창에 “한 번만 / 항상”이 나온다
-            for (t in mimeCandidates) {
-                for (action in actions) {
-                    val intent = build(action, t)
-                    if (launch(intent)) return
-                }
+            if (base == null) {
+                message = "이 파일을 열 수 있는 앱이 없어요"
+                return
             }
-            message = "이 파일을 열 수 있는 앱이 없어요"
+            val chooser = Intent.createChooser(base, "자막 편집 앱 선택").apply {
+                addFlags(grantFlags)
+                if (!fromActivity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reloadOnceOnResume = true
+            ctx.startActivity(chooser)
         } catch (e: Exception) {
             reloadOnceOnResume = false
             message = "파일을 열지 못했어요: ${e.message ?: e}"
