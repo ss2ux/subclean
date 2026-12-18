@@ -181,6 +181,7 @@ class SettingsStore(context: Context) {
             compressWords = p.getBoolean("compressWords", d.compressWords),
             compressUnits = p.getBoolean("compressUnits", d.compressUnits),
             fixJosa = p.getBoolean("fixJosa", d.fixJosa),
+            chainReplace = p.getBoolean("chainReplace", d.chainReplace),
             protect = (p.getString("protect", "") ?: "").split('\n').filter { it.isNotBlank() },
             polishMode = p.getBoolean("polishMode", d.polishMode),
             polishExclude = (p.getString("polishExclude", "") ?: "").split('\n').filter { it.isNotBlank() },
@@ -265,6 +266,7 @@ class SettingsStore(context: Context) {
             .putBoolean("compressWords", o.compressWords)
             .putBoolean("compressUnits", o.compressUnits)
             .putBoolean("fixJosa", o.fixJosa)
+            .putBoolean("chainReplace", o.chainReplace)
             .putString("protect", o.protect.joinToString("\n"))
             .putBoolean("polishMode", o.polishMode)
             .putString("polishExclude", o.polishExclude.joinToString("\n"))

@@ -48,12 +48,14 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +85,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.style.TextDecoration
@@ -455,7 +458,7 @@ private fun CleanScreen(vm: AppViewModel) {
         )
     }
 
-    // 연쇄 치환(A→B→C)은 Cleaner 가 최대 10패스까지 자동 처리한다.
+    // 연쇄 치환(A→B→C)은 설정에서 켠 경우 Cleaner 가 최대 10패스까지 자동 처리한다.
 }
 
 @Composable
@@ -803,6 +806,7 @@ private fun RulesScreen(vm: AppViewModel) {
 
     var exportMenuExpanded by remember { mutableStateOf(false) }
     var exportRegexOnly by remember { mutableStateOf(false) }
+    var showChainList by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importRules(uri)
@@ -862,10 +866,12 @@ private fun RulesScreen(vm: AppViewModel) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
             Button(onClick = { adding = true }) { Text("규칙 추가") }
             TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("가져오기") }
-            
             Box {
                 TextButton(onClick = { exportMenuExpanded = true }) { Text("내보내기") }
                 DropdownMenu(
@@ -890,6 +896,13 @@ private fun RulesScreen(vm: AppViewModel) {
                     )
                 }
             }
+            FilterChip(
+                selected = vm.settings.chainReplace,
+                onClick = {
+                    vm.updateSettings(vm.settings.copy(chainReplace = !vm.settings.chainReplace))
+                },
+                label = { Text(if (vm.settings.chainReplace) "연쇄 치환 ON" else "연쇄 치환 OFF") }
+            )
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -930,6 +943,8 @@ private fun RulesScreen(vm: AppViewModel) {
                 if (vm.ruleFindings == null || vm.checkStale) vm.runRuleCheck()
                 showCheck = true
             }) { Text("규칙 점검") }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = { showChainList = true }) { Text("연쇄 치환 목록") }
             Spacer(Modifier.width(8.dp))
             Text(
                 checkSummary(vm.ruleFindings, vm.checkStale, vm.checking),
@@ -1016,6 +1031,16 @@ private fun RulesScreen(vm: AppViewModel) {
             onRecheck = { vm.runRuleCheck() },
             onEditRule = { r -> showCheck = false; editing = r },
             onClose = { showCheck = false }
+        )
+    }
+    if (showChainList) {
+        ChainReplaceListDialog(
+            rules = vm.rules,
+            chainEnabled = vm.settings.chainReplace,
+            onToggleChain = { vm.updateSettings(vm.settings.copy(chainReplace = it)) },
+            onToggleRule = { r, on -> vm.updateRule(r.copy(enabled = on)) },
+            onEditRule = { r -> showChainList = false; editing = r },
+            onClose = { showChainList = false }
         )
     }
     if (adding) {
@@ -1112,6 +1137,145 @@ private fun RulesScreen(vm: AppViewModel) {
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("취소") } }
         )
     }
+}
+
+/**
+ * 일반 규칙의 바꿀 말이 다른 규칙의 찾을 말로 이어지는 연쇄 목록.
+ * 규칙 on/off 를 바로 바꿀 수 있다.
+ */
+@Composable
+fun ChainReplaceListDialog(
+    rules: List<Rule>,
+    chainEnabled: Boolean,
+    onToggleChain: (Boolean) -> Unit,
+    onToggleRule: (Rule, Boolean) -> Unit,
+    onEditRule: (Rule) -> Unit,
+    onClose: () -> Unit
+) {
+    val chains = remember(rules) { buildChainGroups(rules) }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.96f).fillMaxSize(0.85f),
+            shape = MaterialTheme.shapes.large
+        ) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "연쇄 치환 목록",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onClose) { Text("닫기") }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("연쇄 치환", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (chainEnabled) "A→B→C 가 한 번에 이어져요 (최대 ${Cleaner.MAX_PASSES}패스)"
+                            else "한 패스만 적용해요 (A→B 만, B→C 는 다음 실행 때)",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = chainEnabled, onCheckedChange = onToggleChain)
+                }
+                HorizontalDivider()
+                Text(
+                    if (chains.isEmpty()) "이어지는 규칙이 없어요. 일반 규칙의 바꿀 말이 다른 규칙의 찾을 말과 같으면 여기에 보여요."
+                    else "아래는 바꿀 말이 다음 규칙의 찾을 말로 이어지는 그룹이에요. 스위치를 꺼서 연쇄를 끊을 수 있어요.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(chains, key = { it.joinToString(",") { r -> r.id.toString() } }) { group ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    group.joinToString(" → ") { it.find.ifEmpty { "(빈칸)" } } +
+                                        " → " + (group.last().replace.ifEmpty { "(삭제)" }),
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                for (r in group) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                    ) {
+                                        Switch(
+                                            checked = r.enabled,
+                                            onCheckedChange = { onToggleRule(r, it) }
+                                        )
+                                        Column(
+                                            Modifier
+                                                .weight(1f)
+                                                .clickable { onEditRule(r) }
+                                                .padding(start = 8.dp)
+                                        ) {
+                                            Text(
+                                                "${r.find} → ${r.replace.ifEmpty { "(삭제)" }}",
+                                                fontSize = 13.sp,
+                                                maxLines = 2
+                                            )
+                                            val tags = buildList {
+                                                if (r.regex) add("정규식")
+                                                add(r.speech.ruleLabel)
+                                                if (r.polish) add("다듬기")
+                                                if (r.tab.isNotEmpty()) add(r.tab)
+                                                if (!r.enabled) add("꺼짐")
+                                            }
+                                            Text(
+                                                tags.joinToString(" · "),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 일반(비정규식) 규칙에서 바꿀 말 → 찾을 말로 이어지는 연쇄 그룹 목록 */
+private fun buildChainGroups(rules: List<Rule>): List<List<Rule>> {
+    val plain = rules.filter { !it.regex && it.find.isNotEmpty() && it.replace.isNotEmpty() }
+    val byFind = plain.groupBy { it.find }
+    val involved = HashSet<Long>()
+    val groups = ArrayList<List<Rule>>()
+    for (start in plain) {
+        if (start.id in involved) continue
+        // 이 규칙의 바꿀 말이 다른 규칙의 찾을 말인 경우만 연쇄
+        if (byFind[start.replace].isNullOrEmpty()) continue
+        val chain = ArrayList<Rule>()
+        var cur: Rule? = start
+        val seen = HashSet<Long>()
+        while (cur != null && cur.id !in seen) {
+            seen.add(cur.id)
+            chain.add(cur)
+            val nexts = byFind[cur.replace].orEmpty().filter { it.id !in seen }
+            cur = nexts.firstOrNull()
+        }
+        if (chain.size >= 2) {
+            chain.forEach { involved.add(it.id) }
+            groups.add(chain)
+        }
+    }
+    return groups
 }
 
 @Composable

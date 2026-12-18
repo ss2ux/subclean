@@ -23,6 +23,7 @@ data class CleanOptions(
     val compressWords: Boolean = true, // 응 응 응 응 응 -> 응 응
     val compressUnits: Boolean = false, // 하하하하 하하... 같은 2~4글자 덩어리 반복 (띄어쓰기 없는 중/일어용, 실험적)
     val fixJosa: Boolean = true,       // 치환 뒤 조사 보정: 철수가 -> (영수로 바꾸면) 영수가, (민철로 바꾸면) 민철이
+    val chainReplace: Boolean = true,  // 연쇄 치환: 켜면 A→B→C 가 한 번에 이어지고, 끄면 한 패스만 적용
     val protect: List<String> = emptyList(), // 제외 단어: 이 말이 들어 있는 부분은 어떤 규칙·압축도 건드리지 않는다
     val polishMode: Boolean = false,   // 다듬기 모드: 켜면 1차 후 DeepL 반영 시 사라진 한글 줄 변경 확인
     val polishExclude: List<String> = emptyList(), // 다듬기 제외: 줄 변경 검색에서 빼는 단어 (다듬기 모드일 때만)
@@ -199,6 +200,7 @@ class Cleaner(rules: List<Rule>, private val opt: CleanOptions) {
             if (list.isNotEmpty()) saved = list
         }
 
+        val maxPasses = if (opt.chainReplace) MAX_PASSES else 1
         var passes = 0
         var changedLast = false
         do {
@@ -231,9 +233,9 @@ class Cleaner(rules: List<Rule>, private val opt: CleanOptions) {
             changedLast = s != prev
             if (fired != null && changedLast) trace!!.passes.add(fired)
             if (!changedLast) break
-        } while (passes < MAX_PASSES)
+        } while (passes < maxPasses)
         if (trace != null) {
-            trace.hitLimit = changedLast && passes >= MAX_PASSES
+            trace.hitLimit = changedLast && passes >= maxPasses
             trace.result = s
         }
 
